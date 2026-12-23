@@ -21,7 +21,7 @@ to their production environments — this is the whole point of the release:
 
 | Component | Production target | How (in `release.yml`) |
 |---|---|---|
-| **Forge app** | production env on the Marketplace-listed app | `pnpm forge:deploy:prod` (`forge deploy -e production`) + `forge variables set CONTROL_SHARED_SECRET --encrypt -e production` |
+| **Forge app** | production env on the Marketplace-listed app | `pnpm forge:deploy:prod` (`forge deploy -e production`) + `forge variables set CONTROL_SHARED_SECRET --encrypt --read-secret-value -e production` (value on stdin) |
 | **Cloudflare control Worker** | `conf-mini-sites-remote-production` | `wrangler deploy --config wrangler-remote.toml --env production` |
 | **Cloudflare dispatch Worker** | `conf-mini-sites-dispatch-production` | `wrangler deploy --config wrangler-dispatch.toml --env production` |
 
@@ -123,9 +123,20 @@ gh run list --workflow=release.yml -L 1
 gh run watch <run-id> --exit-status        # run_in_background for a single completion notification
 ```
 
-- **`release` job** — builds root + Forge UI, deploys **dispatch Worker** + **control Worker** to production,
-  Forge deploys to production, sets `CONTROL_SHARED_SECRET` in Forge prod.
+- **`release` job** — builds root + Forge UI, checks the Forge release (`forge lint -e production`), sets
+  `CONTROL_SHARED_SECRET` in Forge prod, then deploys **dispatch Worker** + **control Worker** + the Forge app.
 - **`smoke` job** (`needs: release`) — prod happy-path via `e2e.yml` against the prod Workers.
+
+**If "Check the Forge release" fails with `MAJOR_VERSION_RULE`, stop and ask the owner.** Nothing has been
+deployed at that point. A major version does not reach existing installs by itself (Step 6b), so this is the
+owner's decision. Only after a yes, approve this one tag and run the failed job again:
+
+```bash
+gh variable set FORGE_MAJOR_APPROVED_TAG --body vX.Y.Z
+gh run rerun <run-id> --failed
+```
+
+The approval matches this tag only. Do not add `--approve` to `release.yml`.
 
 **Verify it ACTUALLY deployed**, not just that it went green: open the run and confirm there is **no**
 `::notice:: … skipping (no-op)` for the Cloudflare or Forge steps. A self-skipped deploy is a green run that

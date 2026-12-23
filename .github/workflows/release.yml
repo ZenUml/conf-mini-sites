@@ -7,9 +7,10 @@
 # there is exactly one build, one Forge deploy, and one smoke path.
 #
 # Two jobs:
-#   • release — build the root + Forge UI, deploy BOTH Workers to production, then forge deploy + set the
-#               CONTROL_SHARED_SECRET Forge variable. Cloudflare and Forge steps are independently gated on
-#               their credentials being present, so the job is a harmless no-op until those secrets exist.
+#   • release — build the root + Forge UI, check the Forge release and set its CONTROL_SHARED_SECRET
+#               variable, then deploy BOTH Workers and the Forge app to production. Cloudflare and Forge
+#               steps are independently gated on their credentials being present, so the job is a harmless
+#               no-op until those secrets exist.
 #   • smoke   — needs[release]; reuses ./.github/workflows/e2e.yml for a prod happy-path. That reusable
 #               workflow self-skips its jobs when the secrets it is handed are empty, so smoke is a no-op
 #               until the prod secrets/vars exist.
@@ -44,6 +45,9 @@ jobs:
     # (fails with "Prompts can not be meaningfully rendered in non-TTY environments"). Disable it job-wide.
     env:
       FORGE_DISABLE_ANALYTICS: '1'
+      # Empty unless a person approved a major Forge version for exactly this tag, by setting the repo
+      # variable FORGE_MAJOR_APPROVED_TAG to it. A later tag does not match, so an approval is never reused.
+      FORGE_APPROVE: ${{ vars.FORGE_MAJOR_APPROVED_TAG == github.event.release.tag_name && '--approve MAJOR_VERSION_RULE' || '' }}
     steps:
       - name: Fetch sources at the released tag
         uses: actions/checkout@v4
@@ -67,8 +71,8 @@ jobs:
           pnpm -C forge-app install --frozen-lockfile
           pnpm -C forge-app build:ui
 
-      # ── Worker deploys (gated on Cloudflare creds; secrets aren't readable in a step `if:`,
-      #    so a guard step maps their presence into an output the deploy steps gate on) ──────
+      # ── Credential guards (secrets aren't readable in a step `if:`, so each guard step maps their
+      #    presence into an output the later steps gate on) ──────────────────────────────────
       - name: Check Cloudflare credentials
         id: cf
         env:
@@ -82,21 +86,6 @@ jobs:
             echo "::notice::CLOUDFLARE_* secrets not set — skipping Worker deploys (no-op)."
           fi
 
-      - name: Deploy dispatch Worker to production
-        if: steps.cf.outputs.ok == 'true'
-        run: npx wrangler deploy --config wrangler-dispatch.toml --env production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_DEPLOY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Deploy remote (control) Worker to production
-        if: steps.cf.outputs.ok == 'true'
-        run: npx wrangler deploy --config wrangler-remote.toml --env production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_DEPLOY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      # ── Forge deploy + variable set (gated on Forge creds; same guard-step pattern) ───────
       - name: Check Forge credentials
         id: forge
         env:
@@ -118,34 +107,63 @@ jobs:
             echo "has_secret=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The Forge CLI is not a project dependency (it's a global tool locally), so the runner has no `forge`
-      # on PATH. Install it globally before the deploy/variable steps. Only when Forge creds are present.
+      # ── Forge checks. Everything that can stop the release runs before the first deploy, so a stopped
+      #    release leaves production unchanged instead of half new and half old ─────────────────
+      # The version is pinned: `latest` moved from 14 to 16 between v0.5.2 and v0.6.0, and broke v0.6.0. To update it,
+      # read the CLI changelog for `deploy`, `lint` and `variables set`, then change the number here.
       - name: Install Forge CLI
         if: steps.forge.outputs.ok == 'true'
-        run: npm install -g @forge/cli
+        run: npm install -g @forge/cli@16.2.0
 
-      - name: Deploy Forge app to production
+      # Fails on a manifest error, and on a major version change that nobody approved for this tag.
+      # `forge deploy` runs the same check again; this one runs while nothing has been deployed yet.
+      - name: Check the Forge release
         if: steps.forge.outputs.ok == 'true'
         working-directory: forge-app
-        # Approved release includes the declared Mixpanel egress permission change.
-        run: pnpm forge:deploy:prod --approve MAJOR_VERSION_RULE
+        run: |
+          # shellcheck disable=SC2086 # two words, or none
+          forge lint -e production $FORGE_APPROVE
         env:
           FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
           FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
 
       # Push the control-Worker shared secret into the Forge production environment so the resolver
-      # authorizes against the prod control Worker. --encrypt stores it as a Forge secret variable.
-      # Gated additionally on CONTROL_SHARED_SECRET being present (an empty value would clear it).
+      # authorizes against the prod control Worker. A new value reaches the app only with the next
+      # `forge deploy`, so setting it here does not affect the version that is live now.
+      # Gated additionally on CONTROL_SHARED_SECRET being present (an empty value is refused).
       - name: Set CONTROL_SHARED_SECRET in Forge production
         if: steps.forge.outputs.ok == 'true' && steps.forge.outputs.has_secret == 'true'
         working-directory: forge-app
-        # `forge variables set` takes no --non-interactive flag (unlike `forge deploy`); it's non-interactive
-        # by nature with all args supplied, and FORGE_DISABLE_ANALYTICS (job env) suppresses the analytics prompt.
-        run: forge variables set CONTROL_SHARED_SECRET "$CONTROL_SHARED_SECRET" --encrypt -e production
+        run: printf '%s' "$CONTROL_SHARED_SECRET" | forge variables set CONTROL_SHARED_SECRET --encrypt --read-secret-value -e production --non-interactive
         env:
           FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
           FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
           CONTROL_SHARED_SECRET: ${{ secrets.CONTROL_SHARED_SECRET }}
+
+      # ── Deploys ──────────────────────────────────────────────────────────────────────────
+      - name: Deploy dispatch Worker to production
+        if: steps.cf.outputs.ok == 'true'
+        run: npx wrangler deploy --config wrangler-dispatch.toml --env production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_DEPLOY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy remote (control) Worker to production
+        if: steps.cf.outputs.ok == 'true'
+        run: npx wrangler deploy --config wrangler-remote.toml --env production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_DEPLOY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy Forge app to production
+        if: steps.forge.outputs.ok == 'true'
+        working-directory: forge-app
+        run: |
+          # shellcheck disable=SC2086 # two words, or none
+          pnpm forge:deploy:prod $FORGE_APPROVE
+        env:
+          FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
+          FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
 
   # Prod happy-path smoke. Reuses the single-variant E2E gate. The reusable workflow's jobs self-skip
   # when the secrets handed to them are empty, so this is a harmless no-op until the prod secrets exist.

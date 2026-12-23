@@ -46,7 +46,7 @@ If `forge deploy` succeeds but `forge install --upgrade` errors with "scopes dif
   ```bash
   cd forge-app
   forge variables set CONTROL_BASE_URL https://conf-mini-sites-remote-dev.zenuml.workers.dev
-  forge variables set --encrypt CONTROL_SHARED_SECRET <value>   # never paste a real secret into a file
+  forge variables set --encrypt CONTROL_SHARED_SECRET   # prompts for the value; never paste a real secret into a file
   ```
   `CONTROL_SHARED_SECRET` here MUST match the CONTROL Worker's `CONTROL_SHARED_SECRET` secret, or every grant fails closed with 401.
 

@@ -13,9 +13,13 @@ import { defineConfig } from 'vitest/config';
 //
 // forge-app/ui-src/**/*.test.js is included for the same reason src/** is: it is pure unit logic with
 // injected dependencies, no Forge runtime and no browser needed. It is listed explicitly rather than by
-// widening the glob, so the two exclusions above stay excluded.
+// widening the glob, so the two exclusions above stay excluded. forge-app/src/**/*.test.js covers the
+// resolver; its two @forge/* imports are aliased to stubs because they only work inside the Forge runtime.
+const stub = (name: string) => new URL(`./forge-app/test-stubs/${name}.js`, import.meta.url).pathname;
+
 export default defineConfig({
   test: {
-    include: ['src/**/*.test.ts', 'forge-app/ui-src/**/*.test.js'],
+    include: ['src/**/*.test.ts', 'forge-app/ui-src/**/*.test.js', 'forge-app/src/**/*.test.js'],
+    alias: { '@forge/api': stub('forge-api'), '@forge/resolver': stub('forge-resolver') },
   },
 });

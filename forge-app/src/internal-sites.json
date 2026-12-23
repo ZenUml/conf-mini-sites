@@ -1,0 +1,18 @@
+{
+  "comment": "Cloud ids of P&D VISION's own Confluence sites. Read by src/analytics/miniSiteEvents.ts and src/mixpanelImport.js to stamp site_type. Own sites only: a customer cloud id must never be added (docs/policies/client-privacy.md).",
+  "sites": {
+    "lite-dev": "bc8bb5b3-09d2-4932-b68c-9b56fab8e34a",
+    "lite-stg": "c78e721e-957f-402c-9b70-1df2227c2739",
+    "full-stg": "9aa6bf17-897d-42ef-b67d-07c14b0ce3a9",
+    "dia-stg": "b7d7879b-4fd3-4e94-88dc-f956c83a4484",
+    "minisites-dev": "4d1bf5c3-ee07-4f1b-9980-335e1062ffb2",
+    "minisites-prod": "2ccb50f9-a37c-43fe-8c33-69251d210cda",
+    "async-prd": "1ec8c87a-4984-41a7-975b-82160f5497a5",
+    "zenuml": "476abcb3-f5b7-4724-b3ea-d223ecbf0b59",
+    "zenuml-stg": "c8bc76b2-2428-4bde-b3a4-bd2f7752b1b4",
+    "zenuml-connect": "c6a79585-0f30-42f8-b3d6-9e9ef5cc8db5",
+    "diagramly": "4eb6b8c0-ac37-475e-9630-4f112e5a349b",
+    "whimet4": "866c3a03-ec62-4717-91c4-1ad078bfcc60",
+    "whimet6": "b6618abb-8246-4660-9608-aaa016ece320"
+  }
+}

@@ -24,13 +24,20 @@ export interface GrantPayload {
   readonly a: string;
   /** cloudId — the tenant the grant is scoped to. */
   readonly cl: string;
+  /** via — how the minting call was authorized ('fit' | 'shared-secret'). Statistics only, never access. */
+  readonly via?: string;
+  /** vc — the cloud id read from a verified Forge token. `cl` can fall back to a query parameter; this cannot.
+   *  Statistics only. Both fields are optional so a grant minted before they existed still verifies. */
+  readonly vc?: string;
   /** exp — absolute expiry in epoch ms. TTL = permission-cache TTL (≤60s); short by design. */
   readonly exp: number;
 }
 
 export type VerifyGrantResult =
   | { readonly ok: true; readonly payload: GrantPayload }
-  | { readonly ok: false; readonly reason: VerifyGrantFailure };
+  /** `payload` is present only for `expired`: the signature was valid, so the failure can be attributed to a
+   *  site in the statistics. The claims authorize nothing. */
+  | { readonly ok: false; readonly reason: VerifyGrantFailure; readonly payload?: GrantPayload };
 
 export type VerifyGrantFailure = 'bad-format' | 'bad-signature' | 'expired' | 'instance-mismatch';
 
@@ -147,7 +154,7 @@ export async function verifyGrant(
 
   // 3. Expiry (epoch ms). exp must be strictly in the future relative to the injected clock.
   if (!(payload.exp > now())) {
-    return { ok: false, reason: 'expired' };
+    return { ok: false, reason: 'expired', payload };
   }
 
   // 4. Unforgeable instance bind: the path's instanceId must equal the signed claim.
@@ -168,6 +175,8 @@ function isGrantPayload(p: unknown): p is GrantPayload {
     typeof o.c === 'string' &&
     typeof o.a === 'string' &&
     typeof o.cl === 'string' &&
+    (o.via === undefined || typeof o.via === 'string') &&
+    (o.vc === undefined || typeof o.vc === 'string') &&
     typeof o.exp === 'number' &&
     Number.isFinite(o.exp)
   );

@@ -6,18 +6,14 @@
 import { invoke, view, router } from '@forge/bridge';
 import { selectUploadFiles } from './uploadSelection';
 import { renderPublishWarning } from './publishWarning';
+import { createTracker, openFailureReason, unrecordedPublishFailure } from './usageEvents';
 
 const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = (id) => document.getElementById(id);
 
-// Fire-and-forget: never await/block the UI on analytics (mirrors conf-app's trackAnalyticsEvent, which
-// likewise doesn't await from its call sites). The resolver's trackEvent forwards to Mixpanel — see
-// forge-app/src/analytics.js + src/analytics/miniSiteEvents.ts for the full catalog/privacy rules. The
-// server-side outcome of an actual publish (validation/secret-scan/provision) is tracked by the control
-// Worker from its real response, not duplicated here from doPublish()'s client-side view of `res`.
-function track(name, properties) {
-  invoke('trackEvent', { name, properties }).catch(() => {});
-}
+// Publish outcomes are recorded by the control Worker, which knows them. doPublish() reports only what never
+// reached it: see unrecordedPublishFailure().
+const track = createTracker(invoke);
 
 /* ---------- helpers (ported from the design) ---------- */
 const GLYPH = {
@@ -211,6 +207,7 @@ async function doPublish() {
   $('bar-root').classList.remove('bar-done'); $('bar-fill').classList.remove('bg-stop-base'); $('bar-fill').classList.add('bg-brand-blue');
   $('secret-notice').hidden = true; $('publish-warning').hidden = true; $('handoff').hidden = true;
   startRamp();
+  const startedAt = Date.now();
   let res;
   try {
     const files = await readAll();
@@ -240,6 +237,17 @@ async function doPublish() {
   }
   stopRamp();
   if (res && res.ok) return onPublishOk(res);
+  if (res?.code === 'LICENSE_INACTIVE') track('license_blocked_publish');
+  const failure = unrecordedPublishFailure(res);
+  if (failure) {
+    track('publish_failed', {
+      reason: failure,
+      http_status: res?.httpStatus,
+      file_count: FILES.length,
+      total_bytes: FILES.reduce((n, f) => n + f.size, 0),
+      duration_ms: Date.now() - startedAt,
+    });
+  }
   onPublishFail(res || {});
 }
 function onPublishOk(res) {
@@ -278,7 +286,10 @@ function onPublishFail(res) {
 
 /* ---------- preview ---------- */
 async function loadPreview() {
+  const startedAt = Date.now();
   const res = await invoke('getServeUrl').catch(() => null);
+  const failure = openFailureReason(res);
+  if (failure) track('render_failed', { reason: failure, duration_ms: Date.now() - startedAt });
   if (!res || !res.ok || !res.url) return false;
   lastUrl = res.url; lastRef = 'mini-site:' + (res.instanceId || '');
   $('preview-frame').src = lastUrl;

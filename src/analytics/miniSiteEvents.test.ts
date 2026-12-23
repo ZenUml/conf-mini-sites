@@ -1,13 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { buildMiniSiteEvent, MINI_SITE_EVENT_NAMES } from './miniSiteEvents';
+import { buildMiniSiteEvent, MINI_SITE_EVENT_NAMES, siteOf } from './miniSiteEvents';
 import type { MiniSiteAnalyticsEvent, MiniSiteEventContext } from './miniSiteEvents';
 
 const NOW_MS = 1_753_500_000_000;
 const opts = { now: () => NOW_MS, insertId: () => 'insert-id-1' };
 const fullContext: MiniSiteEventContext = {
-  cloudId: 'cloud-1',
-  accountId: 'account-1',
-  instanceId: 'inst-1',
+  site: { cloudId: 'cloud-1', trafficSource: 'forge' },
   environmentType: 'PRODUCTION',
 };
 
@@ -40,8 +38,9 @@ describe('buildMiniSiteEvent', () => {
     };
     const out = buildMiniSiteEvent(event, fullContext, opts);
     expect(out.properties.cloud_id).toBe('cloud-1');
-    expect(out.properties.account_id).toBe('account-1');
-    expect(out.properties.instance_id).toBe('inst-1');
+    expect(out.properties.site_type).toBe('external');
+    expect(out.properties.traffic_source).toBe('forge');
+    expect(out.properties.product_type).toBe('mini-sites');
     expect(out.properties.environment_type).toBe('PRODUCTION');
   });
 
@@ -50,19 +49,16 @@ describe('buildMiniSiteEvent', () => {
       name: 'render_failed',
       properties: { reason: 'grant_bad_signature', duration_ms: 2 },
     };
-    const out = buildMiniSiteEvent(event, {}, opts);
+    const out = buildMiniSiteEvent(event, { site: { trafficSource: 'unknown' } }, opts);
     expect(out.properties.cloud_id).toBe('unknown_cloud_id');
-    expect(out.properties.account_id).toBe('unknown_account_id');
-    expect(out.properties.instance_id).toBe('unknown_instance_id');
+    expect(out.properties.site_type).toBe('unknown');
     expect(out.properties.environment_type).toBe('unknown_environment_type');
   });
 
-  it('distinctId prefers accountId, then cloudId, then instanceId, then a sentinel', () => {
+  it('distinctId is the site, so unique counts are site counts', () => {
     const event: MiniSiteAnalyticsEvent = { name: 'license_blocked_publish', properties: {} };
-    expect(buildMiniSiteEvent(event, fullContext, opts).distinctId).toBe('account-1');
-    expect(buildMiniSiteEvent(event, { cloudId: 'cloud-1', instanceId: 'inst-1' }, opts).distinctId).toBe('cloud-1');
-    expect(buildMiniSiteEvent(event, { instanceId: 'inst-1' }, opts).distinctId).toBe('inst-1');
-    expect(buildMiniSiteEvent(event, {}, opts).distinctId).toBe('unknown_account_id');
+    expect(buildMiniSiteEvent(event, fullContext, opts).distinctId).toBe('cloud-1');
+    expect(buildMiniSiteEvent(event, { site: { trafficSource: 'automation' } }, opts).distinctId).toBe('unknown_cloud_id');
   });
 
   it('never includes a file path or file name property (privacy — bundle_validated failure)', () => {
@@ -105,14 +101,20 @@ describe('app_installed', () => {
 
     const out = buildMiniSiteEvent(
       { name: 'app_installed', properties: {} },
-      { cloudId: 'cloud-1', environmentType: 'PRODUCTION' },
+      { site: { cloudId: 'cloud-1', trafficSource: 'forge' }, environmentType: 'PRODUCTION' },
       opts,
     );
 
     expect(out.event).toBe('app_installed');
     expect(out.properties.cloud_id).toBe('cloud-1');
     expect(out.properties.environment_type).toBe('PRODUCTION');
-    // No macro exists at install time, so there is no instance to attribute it to.
-    expect(out.properties.instance_id).toBe('unknown_instance_id');
   });
+});
+
+describe('siteOf', () => {
+  it.each([
+    [{ via: 'fit', cloudId: 'cloud-1' }, { cloudId: 'cloud-1', trafficSource: 'forge' }],
+    [{ via: 'shared-secret', cloudId: 'claimed' }, { trafficSource: 'automation' }],
+    [{ cloudId: 'claimed' }, { trafficSource: 'unknown' }], // a grant minted before attribution existed
+  ])('%j gives %j', (proof, expected) => expect(siteOf(proof)).toEqual(expected));
 });

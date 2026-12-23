@@ -23,15 +23,22 @@
 // Read the two apps' `macro_viewed` as different events: ours has no `macro_type`.
 //
 // PRIVACY (task constraint): never send Confluence page content, file contents, file names, or any
-// other user-authored text — only counts, byte sizes, durations, bounded outcome/reason enums, and the
-// tenant/user identifiers conf-app already sends. There is no client_domain-equivalent hostname
-// available server-side here (conf-app's is resolved by a Custom-UI-only bridge helper,
-// ContextParameters.getClientDomain()), so we send the Confluence cloud id instead — named accurately
-// (`cloud_id`) rather than borrowing conf-app's `client_domain` key for a value that isn't a domain.
+// other user-authored text — only counts, byte sizes, durations, bounded outcome/reason enums, and one
+// tenant identifier: the Confluence cloud id. Account ids and instance ids are NOT sent: the published
+// privacy policy says the app does not copy account ids, and an instance id names one customer resource.
+// There is no client_domain-equivalent hostname available server-side here, so the property is named
+// `cloud_id` rather than borrowing conf-app's `client_domain` key for a value that isn't a domain.
+//
+// COUNTING CUSTOMERS: traffic_source = 'forge' AND site_type = 'external' AND environment_type = 'PRODUCTION'.
+// The daily production smoke test publishes and serves with the shared secret; it lands as
+// traffic_source = 'automation'. Measured 2026-11-21 to 12-20: all 208 publishes that carried
+// unknown_cloud_id came from that test, none from a customer.
 //
 // Pure module: buildMiniSiteEvent does no I/O and reads no ambient clock — `now`/`insertId` are
 // injected (same style as src/gateway/grant.ts's mintGrant/verifyGrant) so it is deterministic and
 // unit-testable without mocking Date/crypto globals.
+
+import internalSites from '../../forge-app/src/internal-sites.json';
 
 export const MINI_SITE_EVENT_NAMES = [
   // Install-level heartbeat. Every other event needs a macro on a page first, so an install that never
@@ -57,15 +64,28 @@ export type MiniSiteEventName = (typeof MINI_SITE_EVENT_NAMES)[number];
 
 export type MixpanelScalar = string | number | boolean | null | undefined;
 
-/** Common dimensions attached to every event — the mini-sites analog of conf-app's client_domain /
- *  user_account_id / macro_uuid / environment_type enrichment in trackAnalyticsEvent.ts. Any field can
- *  be absent (e.g. a grant-verification failure has no verified accountId yet) — buildMiniSiteEvent
- *  fills a conf-app-style `unknown_*` sentinel rather than omitting the property, so downstream
- *  group-by queries never have to special-case a missing dimension. */
-export interface MiniSiteEventContext {
+/** forge = a call Forge signed; automation = a shared-secret caller (smoke test, E2E, CI); unknown = neither
+ *  could be proven, e.g. a serve URL with a broken signature. */
+export type TrafficSource = 'forge' | 'automation' | 'unknown';
+
+/** Who an event belongs to. Build it with siteOf(), so an unverified cloud id cannot get in. */
+export interface EventSite {
   readonly cloudId?: string;
-  readonly accountId?: string;
-  readonly instanceId?: string;
+  readonly trafficSource: TrafficSource;
+}
+
+/** The attribution rule: a cloud id counts only when it came out of a verified Forge invocation token. A
+ *  shared-secret caller can claim any site in its query string, so its claim is dropped. */
+export function siteOf(proof: { readonly via?: string; readonly cloudId?: string }): EventSite {
+  if (proof.via === 'fit') return { cloudId: proof.cloudId, trafficSource: 'forge' };
+  return { trafficSource: proof.via === 'shared-secret' ? 'automation' : 'unknown' };
+}
+
+/** Common dimensions attached to every event. Any field can be absent — buildMiniSiteEvent fills a
+ *  conf-app-style `unknown_*` sentinel rather than omitting the property, so downstream group-by queries
+ *  never have to special-case a missing dimension. */
+export interface MiniSiteEventContext {
+  readonly site: EventSite;
   readonly environmentType?: string;
 }
 
@@ -80,7 +100,8 @@ export type MiniSiteAnalyticsEvent =
     }
   | {
       readonly name: 'macro_viewed';
-      readonly properties: { readonly has_published_site: boolean; readonly license_active?: boolean };
+      /** has_published_site is absent when the serve URL could not be fetched; render_failed says why. */
+      readonly properties: { readonly has_published_site?: boolean; readonly license_active?: boolean };
     }
   | {
       readonly name: 'publisher_opened';
@@ -90,7 +111,7 @@ export type MiniSiteAnalyticsEvent =
       readonly name: 'folder_selected';
       readonly properties: {
         readonly outcome: 'accepted' | 'rejected';
-        readonly reject_reason?: 'too_few_files' | 'missing_index_html';
+        readonly reject_reason?: 'invalid_html_file' | 'missing_index_html';
         readonly file_count: number;
         readonly total_bytes: number;
       };
@@ -168,9 +189,8 @@ export interface BuildMiniSiteEventOptions {
 
 const PRODUCT_TYPE = 'mini-sites';
 const UNKNOWN_CLOUD_ID = 'unknown_cloud_id';
-const UNKNOWN_ACCOUNT_ID = 'unknown_account_id';
-const UNKNOWN_INSTANCE_ID = 'unknown_instance_id';
 const UNKNOWN_ENVIRONMENT_TYPE = 'unknown_environment_type';
+const INTERNAL_CLOUD_IDS = new Set(Object.values(internalSites.sites));
 
 /** Build one Mixpanel Import-API event from a typed event + common context. Pure — no I/O, no ambient
  *  clock/id-gen (both injected via opts), so this is unit-testable without mocking globals. */
@@ -179,12 +199,13 @@ export function buildMiniSiteEvent(
   context: MiniSiteEventContext,
   opts: BuildMiniSiteEventOptions,
 ): MixpanelServiceEvent {
-  const distinctId = context.accountId || context.cloudId || context.instanceId || UNKNOWN_ACCOUNT_ID;
+  const { cloudId, trafficSource } = context.site;
+  const siteId = cloudId || UNKNOWN_CLOUD_ID;
   const properties: Record<string, MixpanelScalar> = {
     ...event.properties,
-    cloud_id: context.cloudId ?? UNKNOWN_CLOUD_ID,
-    account_id: context.accountId ?? UNKNOWN_ACCOUNT_ID,
-    instance_id: context.instanceId ?? UNKNOWN_INSTANCE_ID,
+    cloud_id: siteId,
+    site_type: !cloudId ? 'unknown' : INTERNAL_CLOUD_IDS.has(cloudId) ? 'internal' : 'external',
+    traffic_source: trafficSource,
     environment_type: context.environmentType ?? UNKNOWN_ENVIRONMENT_TYPE,
     // Disambiguates this app from conf-app's lite/full/diagramly in a shared project — the same
     // mechanism conf-app uses (src/utils/analytics/types.ts: product_type), which is why the event
@@ -194,7 +215,7 @@ export function buildMiniSiteEvent(
   return {
     event: event.name,
     properties,
-    distinctId,
+    distinctId: siteId, // one Mixpanel "user" per site, so unique counts are site counts
     insertId: opts.insertId(),
     time: Math.floor(opts.now() / 1000),
   };

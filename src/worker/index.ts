@@ -17,13 +17,14 @@ import { scanForSecrets } from '../pipeline/secretScan';
 import { verifyForgeToken, forgeJwks } from '../gateway/forgeToken';
 import type { ForgeTokenContext } from '../gateway/forgeToken';
 import { authorizeControlCall } from '../gateway/authorize';
+import type { AuthorizeVia } from '../gateway/authorize';
 import { mintGrant } from '../gateway/grant';
 import { mintUploadGrant, verifyUploadGrant, UPLOAD_GRANT_TTL_MS } from '../gateway/uploadGrant';
 import type { InstanceHandle } from '../hosting/HostingProvider';
 import { D1ProvisionedInstanceStore } from '../db/D1ProvisionedInstanceStore';
 import { runUninstallSweep } from '../lifecycle/uninstallGc';
-import { buildMiniSiteEvent } from '../analytics/miniSiteEvents';
-import type { MiniSiteAnalyticsEvent, MiniSiteEventContext } from '../analytics/miniSiteEvents';
+import { buildMiniSiteEvent, siteOf } from '../analytics/miniSiteEvents';
+import type { EventSite, MiniSiteAnalyticsEvent, MiniSiteEventContext } from '../analytics/miniSiteEvents';
 import { sendMiniSiteEvents } from '../analytics/mixpanelClient';
 
 /** Serve-grant TTL — long enough for an iframe to load all of a bundle's assets at render, short enough to
@@ -101,7 +102,7 @@ function makeInstanceStore(env: Env): D1ProvisionedInstanceStore | null {
   return env.DB ? new D1ProvisionedInstanceStore(env.DB) : null;
 }
 
-type AuthOk = { ok: true; context: ForgeTokenContext };
+type AuthOk = { ok: true; via: AuthorizeVia; context: ForgeTokenContext };
 
 // Authorize a control call — decision logic (and its tests) in gateway/authorize.ts. PRIMARY: the Forge
 // invocation token Forge attaches to every resolver→control api.fetch call; when a bearer token is present
@@ -128,21 +129,21 @@ async function authorize(request: Request, env: Env): Promise<AuthOk | { ok: fal
     return { ok: false, res: cors(json({ ok: false, code: 'UNAUTHORIZED', reason: decision.reason }, 401)) };
   }
   console.log(JSON.stringify({ evt: 'authorize', ok: true, via: decision.via, path }));
-  return { ok: true, context: decision.context };
+  return { ok: true, via: decision.via, context: decision.context };
 }
 
 /** The publish pipeline — validate → secret-scan → provision → analytics → GC bookkeeping. Shared verbatim by
  *  the two ways a bundle can arrive: `POST /publish` (resolver-relayed, FIT/shared-secret authorized) and
  *  `POST /upload` (browser-direct, upload-grant authorized — the ~5 MB Forge invoke-payload cap workaround).
- *  The routes differ ONLY in how they authenticate and where cloudId/accountId come from; the responses are
+ *  The routes differ ONLY in how they authenticate and where cloudId/site come from; the responses are
  *  byte-identical, so nothing downstream has to care which door a bundle came through. */
 async function runPublish(
   files: RawBundleFile[],
-  ids: { instanceId: string; cloudId: string; accountId: string },
+  ids: { instanceId: string; cloudId: string; site: EventSite },
   env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  const { instanceId, cloudId, accountId } = ids;
+  const { instanceId, cloudId, site } = ids;
   // Publish-funnel analytics (bundle_validated / secret_scan_rejected / publish_succeeded /
   // publish_failed — see src/analytics/miniSiteEvents.ts). Best-effort + off the response path via
   // ctx.waitUntil, same posture as the recordActive calls below: a Mixpanel outage or unset
@@ -151,17 +152,17 @@ async function runPublish(
   const fileCount = files.length;
   const totalBytes = files.reduce((n, f) => n + f.bytes.byteLength, 0);
   const analyticsCtx: MiniSiteEventContext = {
-    cloudId: cloudId || undefined,
-    accountId: accountId || undefined,
-    instanceId,
+    site,
     // From the per-env [vars] in wrangler-remote.toml. Without it every Worker-side event lands as
     // unknown_environment_type and dev/staging/prod cannot be told apart in Mixpanel — which is
     // exactly what the first staging run found.
     environmentType: env.ENVIRONMENT_TYPE,
   };
   const track = (event: MiniSiteAnalyticsEvent): void => {
-    const mpEvent = buildMiniSiteEvent(event, analyticsCtx, { now: Date.now, insertId: () => crypto.randomUUID() });
-    ctx.waitUntil(sendMiniSiteEvents([mpEvent], { token: env.MIXPANEL_TOKEN }));
+    try {
+      const mpEvent = buildMiniSiteEvent(event, analyticsCtx, { now: Date.now, insertId: () => crypto.randomUUID() });
+      ctx.waitUntil(sendMiniSiteEvents([mpEvent], { token: env.MIXPANEL_TOKEN }));
+    } catch { /* a statistic must never fail the publish it describes */ }
   };
 
   const validated = await validateBundle(files);
@@ -242,13 +243,12 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     try { body = await request.json(); } catch { return cors(json({ ok: false, code: 'BAD_JSON' }, 400)); }
     const files: RawBundleFile[] = (body.files ?? []).map((f) => ({ path: f.path, bytes: b64ToBytes(f.b64) }));
 
-    const publishAccountId = (auth.context.payload as Record<string, any>)?.context?.accountId;
     return runPublish(
       files,
       {
         instanceId,
         cloudId: url.searchParams.get('cloudId') ?? '',
-        accountId: typeof publishAccountId === 'string' ? publishAccountId : '',
+        site: siteOf({ via: auth.via, cloudId: auth.context.cloudId }),
       },
       env,
       ctx,
@@ -273,7 +273,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const accountId = (typeof ctxAccount === 'string' ? ctxAccount : null) ?? url.searchParams.get('accountId') ?? '';
     const now = Date.now();
     const grant = await mintUploadGrant(
-      { i: instanceId, cl: cloudId, a: accountId, exp: now + UPLOAD_GRANT_TTL_MS },
+      { i: instanceId, cl: cloudId, a: accountId, via: auth.via, vc: auth.context.cloudId, exp: now + UPLOAD_GRANT_TTL_MS },
       new TextEncoder().encode(env.K_GRANT),
       () => now,
     );
@@ -310,8 +310,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     let body: { files?: Array<{ path: string; b64: string }> };
     try { body = await request.json(); } catch { return cors(json({ ok: false, code: 'BAD_JSON' }, 400)); }
     const files: RawBundleFile[] = (body.files ?? []).map((f) => ({ path: f.path, bytes: b64ToBytes(f.b64) }));
-    // cloudId/accountId come from the SIGNED grant, not the query string — the query copy is cosmetic.
-    return runPublish(files, { instanceId, cloudId: verified.payload.cl, accountId: verified.payload.a }, env, ctx);
+    // cloudId/site come from the SIGNED grant, not the query string — the query copy is cosmetic.
+    const { cl, via, vc } = verified.payload;
+    return runPublish(files, { instanceId, cloudId: cl, site: siteOf({ via, cloudId: vc }) }, env, ctx);
   }
 
   // POST /serve-url?instanceId=ID → verify Forge token, mint a short-lived grant, return the dispatch URL.
@@ -347,7 +348,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const ctxAccount = (auth.context.payload as Record<string, any>)?.context?.accountId;
     const accountId = (typeof ctxAccount === 'string' ? ctxAccount : null) ?? url.searchParams.get('accountId') ?? '';
     const grant = await mintGrant(
-      { i: instanceId, ck: auth.context.appId, c: '', a: accountId, cl: cloudId, exp: now + SERVE_GRANT_TTL_MS },
+      { i: instanceId, ck: auth.context.appId, c: '', a: accountId, cl: cloudId, via: auth.via, vc: auth.context.cloudId, exp: now + SERVE_GRANT_TTL_MS },
       new TextEncoder().encode(env.K_GRANT),
       () => now,
     );

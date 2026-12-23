@@ -8,6 +8,7 @@
 import type { MixpanelServiceEvent } from './miniSiteEvents';
 
 const IMPORT_ENDPOINT = 'https://api.mixpanel.com/import';
+const SEND_TIMEOUT_MS = 5000;
 
 export interface SendMiniSiteEventsOptions {
   /** Mixpanel project token. Undefined/empty ⇒ silent no-op (analytics not configured yet — this must
@@ -57,6 +58,7 @@ export async function sendMiniSiteEvents(
         authorization: `Basic ${btoa(`${token}:`)}`,
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
     if (!res.ok) {
       console.error(`mini-sites: mixpanel import failed with status ${res.status}`);

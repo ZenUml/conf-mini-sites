@@ -30,7 +30,7 @@ beforeEach(async () => {
 });
 
 function grantFor(instanceId: string, expMs: number): Promise<string> {
-  const payload: GrantPayload = { i: instanceId, ck: 'ck', c: 'page-1', a: 'acct-1', cl: 'cloud-1', exp: expMs };
+  const payload: GrantPayload = { i: instanceId, ck: 'ck', c: 'page-1', a: 'acct-1', cl: 'cloud-1', via: 'fit', vc: 'cloud-1', exp: expMs };
   return mintGrant(payload, GRANT_KEY, () => NOW);
 }
 
@@ -135,9 +135,8 @@ describe('handleForgeServe — render analytics (render_succeeded/failed)', () =
     await handleForgeServe(req(`/v/inst-1/g/${grant}/`), tracked);
     expect(events.length).toBe(1);
     expect(events[0]!.event).toBe('render_succeeded');
-    expect(events[0]!.properties.instance_id).toBe('inst-1');
     expect(events[0]!.properties.cloud_id).toBe('cloud-1');
-    expect(events[0]!.properties.account_id).toBe('acct-1');
+    expect(JSON.stringify(events[0])).not.toMatch(/acct-1|inst-1/);
     expect(typeof events[0]!.properties.duration_ms).toBe('number');
   });
 
@@ -155,6 +154,7 @@ describe('handleForgeServe — render analytics (render_succeeded/failed)', () =
     expect(events.length).toBe(1);
     expect(events[0]!.event).toBe('render_failed');
     expect(events[0]!.properties.reason).toBe('grant_expired');
+    expect(events[0]!.properties.cloud_id).toBe('cloud-1'); // signature was valid, so the site is known
   });
 
   it('tracks render_failed (http_404) for a valid grant to an entrypoint the provider 404s', async () => {

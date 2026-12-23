@@ -47,14 +47,14 @@ describe('grant token (§2.7)', () => {
     const expired: GrantPayload = { ...basePayload, exp: FIXED_NOW - 1 };
     const token = await mintGrant(expired, KEY, now);
     const res = await verifyGrant(token, KEY, now, 'inst-1');
-    expect(res).toEqual({ ok: false, reason: 'expired' });
+    expect(res).toMatchObject({ ok: false, reason: 'expired' });
   });
 
   it('exp exactly equal to now → expired (strictly-future required)', async () => {
     const atBoundary: GrantPayload = { ...basePayload, exp: FIXED_NOW };
     const token = await mintGrant(atBoundary, KEY, now);
     const res = await verifyGrant(token, KEY, now, 'inst-1');
-    expect(res).toEqual({ ok: false, reason: 'expired' });
+    expect(res).toMatchObject({ ok: false, reason: 'expired' });
   });
 
   it('wrong expectedInstanceId → instance-mismatch (path bind, §2.7 step 4b)', async () => {

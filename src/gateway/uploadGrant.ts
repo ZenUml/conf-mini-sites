@@ -23,8 +23,11 @@ export interface UploadGrantPayload {
   readonly i: string;
   /** cloudId — the tenant; carried so `/upload` can do the GC bookkeeping `/publish` does from its token context. */
   readonly cl: string;
-  /** accountId — the publishing user, for analytics attribution. */
+  /** accountId — the publishing user (audit only; never sent to statistics). */
   readonly a: string;
+  /** via / vc — statistics attribution, see GrantPayload. */
+  readonly via?: string;
+  readonly vc?: string;
   /** exp — absolute expiry in epoch ms. */
   readonly exp: number;
 }
@@ -63,7 +66,7 @@ export async function mintUploadGrant(
 ): Promise<string> {
   const key = await deriveUploadKey(kGrantRaw);
   return mintGrant(
-    { i: payload.i, ck: UPLOAD_CK, c: '', a: payload.a, cl: payload.cl, exp: payload.exp },
+    { i: payload.i, ck: UPLOAD_CK, c: '', a: payload.a, cl: payload.cl, via: payload.via, vc: payload.vc, exp: payload.exp },
     key,
     now,
   );
@@ -87,6 +90,6 @@ export async function verifyUploadGrant(
   // Belt-and-braces: only a token minted as an upload grant carries this marker. The derived key already
   // makes a cross-domain token unverifiable; this catches a future payload reuse under the same key.
   if (res.payload.ck !== UPLOAD_CK) return { ok: false, reason: 'bad-format' };
-  const { i, cl, a, exp } = res.payload;
-  return { ok: true, payload: { i, cl, a, exp } };
+  const { i, cl, a, via, vc, exp } = res.payload;
+  return { ok: true, payload: { i, cl, a, via, vc, exp } };
 }

@@ -16,8 +16,9 @@
 // deps → unit-testable with a fake provider + a real HMAC key, no Worker runtime, no cloud.
 
 import { verifyGrant } from '../gateway/grant';
+import type { GrantPayload } from '../gateway/grant';
 import type { HostingProvider, InstanceHandle, ServeAuthContext } from '../hosting/HostingProvider';
-import { buildMiniSiteEvent } from '../analytics/miniSiteEvents';
+import { buildMiniSiteEvent, siteOf } from '../analytics/miniSiteEvents';
 import type { MiniSiteAnalyticsEvent, MixpanelServiceEvent } from '../analytics/miniSiteEvents';
 
 export interface ForgeGatewayDeps {
@@ -75,17 +76,19 @@ export async function handleForgeServe(request: Request, deps: ForgeGatewayDeps)
   const trackRender = (
     name: 'render_succeeded' | 'render_failed',
     properties: { duration_ms: number; reason?: string; http_status?: number },
-    cloudId?: string,
-    accountId?: string,
+    claims?: GrantPayload,
   ): void => {
     if (!isEntrypoint || !deps.track) return;
     const event = { name, properties } as MiniSiteAnalyticsEvent;
-    deps.track(
-      buildMiniSiteEvent(event, { instanceId: route.instanceId, cloudId, accountId, environmentType: deps.environmentType }, {
-        now: deps.now,
-        insertId: () => crypto.randomUUID(),
-      }),
-    );
+    const site = siteOf({ via: claims?.via, cloudId: claims?.vc });
+    try {
+      deps.track(
+        buildMiniSiteEvent(event, { site, environmentType: deps.environmentType }, {
+          now: deps.now,
+          insertId: () => crypto.randomUUID(),
+        }),
+      );
+    } catch { /* a statistic must never fail the page it describes */ }
   };
 
   // Authorize the byte: the grant is the only credential a sub-resource request carries. verifyGrant checks
@@ -100,7 +103,7 @@ export async function handleForgeServe(request: Request, deps: ForgeGatewayDeps)
   }
   if (!g || !g.ok) {
     const reason = g ? `grant_${g.reason.replace(/-/g, '_')}` : 'grant_error';
-    trackRender('render_failed', { reason, duration_ms: deps.now() - startedAt });
+    trackRender('render_failed', { reason, duration_ms: deps.now() - startedAt }, g?.payload);
     return deny(401);
   }
 
@@ -119,20 +122,19 @@ export async function handleForgeServe(request: Request, deps: ForgeGatewayDeps)
   try {
     served = await deps.provider.serve(handle, route.filePath, auth);
   } catch {
-    trackRender('render_failed', { reason: 'instance_not_found', duration_ms: deps.now() - startedAt }, g.payload.cl, g.payload.a);
+    trackRender('render_failed', { reason: 'instance_not_found', duration_ms: deps.now() - startedAt }, g.payload);
     return withSecurityHeaders(deny(404), deps);
   }
   if (served.status !== 200) {
     trackRender(
       'render_failed',
       { reason: `http_${served.status}`, http_status: served.status, duration_ms: deps.now() - startedAt },
-      g.payload.cl,
-      g.payload.a,
+      g.payload,
     );
     return withSecurityHeaders(served, deps); // pass through 404 etc. (still hardened)
   }
 
-  trackRender('render_succeeded', { duration_ms: deps.now() - startedAt }, g.payload.cl, g.payload.a);
+  trackRender('render_succeeded', { duration_ms: deps.now() - startedAt }, g.payload);
 
   // Inject <base> into HTML so relative sub-resources resolve under the same signed /g/<grant>/ path.
   const ct = served.headers.get('content-type') ?? '';

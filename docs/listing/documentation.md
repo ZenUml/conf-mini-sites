@@ -148,6 +148,8 @@ from the sandbox; bundle required assets locally.
 - Uploaded files are validated and scanned for credentials before serving.
 - The bundle is served from Cloudflare infrastructure operated by us. No Confluence page content or personal
   data is sent there; only the uploaded bundle and identifiers needed to serve it.
+- Usage statistics (site cloud ID, action, counts and durations) are sent to Mixpanel. See the
+  [privacy policy](https://github.com/ZenUml/conf-mini-sites/blob/master/docs/listing/privacy-policy.md).
 - Served content is sandboxed and cannot call third-party origins.
 
 Full detail is available on the listing's **Privacy & Security** tab.
